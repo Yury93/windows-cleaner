@@ -1029,14 +1029,17 @@ namespace WindowsCleaner
         Label lblLeftStatus;
         Label lblLeftWarn;
         volatile bool leftCancel;
+        ToolTip tip;
 
         public MainForm()
         {
+            Font = new Font("Segoe UI", 9f);
+            AutoScaleMode = AutoScaleMode.None;
+
             Text = Program.WindowTitle;
             ClientSize = new Size(780, 560);
             MinimumSize = new Size(740, 480);
             StartPosition = FormStartPosition.CenterScreen;
-            Font = new Font("Segoe UI", 9f);
 
             tabs = new TabControl();
             tabs.Dock = DockStyle.Fill;
@@ -1068,6 +1071,14 @@ namespace WindowsCleaner
             };
             Controls.Add(tabs);
 
+            tip = new ToolTip();
+            tip.AutoPopDelay = 12000;
+            tip.InitialDelay = 300;
+            tip.ReshowDelay = 100;
+            tip.ShowAlways = true;
+            SetupHints();
+            lblRamStatus.Text = "Наведите на кнопку — появится подсказка.";
+
             Shown += delegate
             {
                 UpdateDisk();
@@ -1076,6 +1087,33 @@ namespace WindowsCleaner
                 FillProcesses();
                 StartScan();
             };
+        }
+
+        void SetupHints()
+        {
+            tip.SetToolTip(btnScan, "Пересчитать размеры всех целей. Сканирование безопасное, ничего не удаляет.");
+            tip.SetToolTip(btnCancel, "Прервать текущее сканирование или очистку.");
+            tip.SetToolTip(btnClean, "Удалить только отмеченные строки. Появится подтверждение; занятые файлы пропускаются.");
+            tip.SetToolTip(driveBox, "Диск для отображения свободного места. Сама очистка работает с системными кэшами.");
+
+            tip.SetToolTip(btnRefresh, "Обновить список процессов и цифры по памяти.");
+            tip.SetToolTip(btnTrim, "Попросить процессы отдать неиспользуемые страницы. Кратковременная мера, не ускоряет систему.");
+            tip.SetToolTip(btnStandby, "Очистить standby-кэш Windows. Нужны права администратора; сразу после может быть чуть медленнее.");
+
+            tip.SetToolTip(btnPagefile, "Открыть настройки виртуальной памяти Windows. Программа не меняет pagefile сама.");
+            tip.SetToolTip(btnHiber, "Включить или отключить гибернацию. Отключение вернёт место hiberfil.sys, но выключит быстрый запуск.");
+            tip.SetToolTip(btnRestore, "Открыть настройки защиты системы и точек восстановления.");
+            tip.SetToolTip(btnDism, "Очистка компонентов Windows (DISM). Освобождает WinSxS, занимает 10–30 минут.");
+            tip.SetToolTip(btnStorage, "Открыть Storage Sense — автоматическую очистку Windows.");
+            tip.SetToolTip(btnCleanmgr, "Открыть встроенную «Очистку диска».");
+            tip.SetToolTip(btnReport, "Сохранить TSV-отчёт: размеры целей, pagefile, hiberfil и рост за 7 дней.");
+
+            tip.SetToolTip(btnSnapshot, "Запомнить текущее дерево папок. Потом «Сравнить» покажет новые папки.");
+            tip.SetToolTip(btnCompare, "Показать папки, появившиеся после выбранного снимка, крупнее 100 МБ.");
+            tip.SetToolTip(btnBig, "Показать крупные папки верхнего уровня без снимка.");
+            tip.SetToolTip(btnLeftCancel, "Прервать текущий снимок или сравнение.");
+            tip.SetToolTip(btnDeleteLeft, "Переместить отмеченные папки в корзину. Их можно восстановить.");
+            tip.SetToolTip(leftDates, "Снимок, с которым сравнивать. Сделайте снимок перед установкой игры.");
         }
 
         void BuildDisk(TabPage page)
@@ -1098,14 +1136,12 @@ namespace WindowsCleaner
             bar = new ProgressBar();
             bar.Location = new Point(14, 62);
             bar.Height = 14;
-            bar.Width = 752;
-            bar.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            bar.Width = 700;
 
             driveBox = new ComboBox();
             driveBox.DropDownStyle = ComboBoxStyle.DropDownList;
-            driveBox.Location = new Point(646, 8);
+            driveBox.Location = new Point(600, 8);
             driveBox.Size = new Size(110, 26);
-            driveBox.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             try
             {
                 string sysRoot = Path.GetPathRoot(Environment.SystemDirectory);
@@ -1155,28 +1191,25 @@ namespace WindowsCleaner
             lblStatus = new Label();
             lblStatus.AutoSize = false;
             lblStatus.Location = new Point(14, 14);
-            lblStatus.Size = new Size(336, 34);
+            lblStatus.Size = new Size(276, 34);
             lblStatus.TextAlign = ContentAlignment.MiddleLeft;
 
             btnClean = new Button();
             btnClean.Text = "Очистить выбранное";
             btnClean.Size = new Size(160, 34);
-            btnClean.Location = new Point(596, 10);
-            btnClean.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            btnClean.Location = new Point(536, 10);
             btnClean.Click += delegate { CleanSelected(); };
 
             btnScan = new Button();
             btnScan.Text = "Сканировать";
             btnScan.Size = new Size(120, 34);
-            btnScan.Location = new Point(468, 10);
-            btnScan.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            btnScan.Location = new Point(408, 10);
             btnScan.Click += delegate { StartScan(); };
 
             btnCancel = new Button();
             btnCancel.Text = "Отмена";
             btnCancel.Size = new Size(100, 34);
-            btnCancel.Location = new Point(360, 10);
-            btnCancel.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            btnCancel.Location = new Point(300, 10);
             btnCancel.Enabled = false;
             btnCancel.Click += delegate { cancelFlag = true; };
 
@@ -1210,8 +1243,7 @@ namespace WindowsCleaner
             ramBar = new ProgressBar();
             ramBar.Location = new Point(14, 62);
             ramBar.Height = 14;
-            ramBar.Width = 752;
-            ramBar.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            ramBar.Width = 700;
 
             top.Controls.Add(lblRam);
             top.Controls.Add(lblRamInfo);
@@ -1239,28 +1271,25 @@ namespace WindowsCleaner
             lblRamStatus = new Label();
             lblRamStatus.AutoSize = false;
             lblRamStatus.Location = new Point(14, 14);
-            lblRamStatus.Size = new Size(270, 34);
+            lblRamStatus.Size = new Size(190, 34);
             lblRamStatus.TextAlign = ContentAlignment.MiddleLeft;
 
             btnStandby = new Button();
             btnStandby.Text = "Очистить standby";
             btnStandby.Size = new Size(190, 34);
-            btnStandby.Location = new Point(576, 10);
-            btnStandby.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            btnStandby.Location = new Point(496, 10);
             btnStandby.Click += delegate { PurgeStandby(); };
 
             btnTrim = new Button();
             btnTrim.Text = "Освободить ОЗУ";
             btnTrim.Size = new Size(150, 34);
-            btnTrim.Location = new Point(418, 10);
-            btnTrim.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            btnTrim.Location = new Point(338, 10);
             btnTrim.Click += delegate { TrimMemory(); };
 
             btnRefresh = new Button();
             btnRefresh.Text = "Обновить";
             btnRefresh.Size = new Size(110, 34);
-            btnRefresh.Location = new Point(300, 10);
-            btnRefresh.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            btnRefresh.Location = new Point(220, 10);
             btnRefresh.Click += delegate { FillProcesses(); UpdateRam(); };
 
             bottom.Controls.Add(lblRamStatus);
@@ -1292,14 +1321,14 @@ namespace WindowsCleaner
             lblSysNote = new Label();
             lblSysNote.AutoSize = false;
             lblSysNote.Location = new Point(14, 64);
-            lblSysNote.Size = new Size(752, 26);
+            lblSysNote.Size = new Size(700, 26);
             lblSysNote.ForeColor = Color.DimGray;
             lblSysNote.Text = "Резервы Windows. Здесь только просмотр и переход в штатные настройки — без скрытых изменений.";
 
             lblSysGrowth = new Label();
             lblSysGrowth.AutoSize = false;
             lblSysGrowth.Location = new Point(14, 90);
-            lblSysGrowth.Size = new Size(752, 24);
+            lblSysGrowth.Size = new Size(700, 24);
             lblSysGrowth.ForeColor = Color.DarkSlateGray;
 
             top.Controls.Add(lblSysPage);
@@ -1575,7 +1604,7 @@ namespace WindowsCleaner
             Label note = new Label();
             note.AutoSize = false;
             note.Location = new Point(226, 58);
-            note.Size = new Size(540, 24);
+            note.Size = new Size(480, 24);
             note.ForeColor = Color.DimGray;
             note.Text = "Удаление идёт в корзину — можно восстановить. Сохранения проверяйте глазами.";
 
