@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.Drawing.Drawing2D;
 using System.IO;
 using System.Management;
@@ -25,6 +26,7 @@ namespace WindowsCleaner
         public Func<string, bool> Filter;
         public long Size;
         public int MinAgeMinutes;
+        public bool AutoCheck = true;
     }
 
     static class Disk
@@ -320,6 +322,362 @@ namespace WindowsCleaner
             }
             catch { return 0; }
         }
+
+        public static long PagefileBytes()
+        {
+            try
+            {
+                string root = Path.GetPathRoot(Environment.SystemDirectory);
+                FileInfo fi = new FileInfo(Path.Combine(root, "pagefile.sys"));
+                return fi.Exists ? fi.Length : 0;
+            }
+            catch { return 0; }
+        }
+    }
+
+    static class History
+    {
+        static string Dir()
+        {
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WindowsCleaner");
+        }
+
+        static string FilePath()
+        {
+            return Path.Combine(Dir(), "history.csv");
+        }
+
+        public static void Save(List<Target> targets, long pagefileBytes, long hiberfilBytes)
+        {
+            try
+            {
+                Directory.CreateDirectory(Dir());
+                string today = DateTime.Now.ToString("yyyy-MM-dd");
+                string f = FilePath();
+                if (File.Exists(f))
+                {
+                    string[] lines = File.ReadAllLines(f);
+                    int from = Math.Max(0, lines.Length - 50);
+                    for (int i = from; i < lines.Length; i++)
+                    {
+                        if (lines[i].StartsWith(today + ",")) return;
+                    }
+                }
+
+                StringBuilder sb = new StringBuilder();
+                foreach (Target t in targets) sb.AppendLine(today + "," + t.Id + "," + t.Size);
+                sb.AppendLine(today + ",pagefile," + pagefileBytes);
+                sb.AppendLine(today + ",hiberfil," + hiberfilBytes);
+                File.AppendAllText(f, sb.ToString());
+            }
+            catch { }
+        }
+
+        public static string GrowthText(List<Target> targets, int days)
+        {
+            try
+            {
+                string f = FilePath();
+                if (!File.Exists(f)) return "История: данных пока нет.";
+
+                DateTime targetDate = DateTime.Now.Date.AddDays(-days);
+                Dictionary<DateTime, Dictionary<string, long>> byDate = new Dictionary<DateTime, Dictionary<string, long>>();
+                foreach (string line in File.ReadAllLines(f))
+                {
+                    string[] p = line.Split(',');
+                    if (p.Length != 3) continue;
+                    DateTime d;
+                    if (!DateTime.TryParseExact(p[0], "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out d)) continue;
+                    long v;
+                    if (!long.TryParse(p[2], out v)) continue;
+                    if (!byDate.ContainsKey(d)) byDate[d] = new Dictionary<string, long>();
+                    byDate[d][p[1]] = v;
+                }
+
+                DateTime? best = null;
+                foreach (DateTime d in byDate.Keys)
+                {
+                    if (d <= targetDate && (best == null || d > best.Value)) best = d;
+                }
+                if (best == null) return "История: нет записи старше " + days + " дней.";
+
+                Dictionary<string, long> baseline = byDate[best.Value];
+                long totalDelta = 0;
+                string topName = null;
+                long topDelta = 0;
+
+                foreach (Target t in targets)
+                {
+                    long old;
+                    if (!baseline.TryGetValue(t.Id, out old)) continue;
+                    long delta = t.Size - old;
+                    totalDelta += delta;
+                    if (delta > topDelta) { topDelta = delta; topName = t.Name; }
+                }
+
+                long oldPf, oldHib;
+                if (baseline.TryGetValue("pagefile", out oldPf)) totalDelta += SystemInfo.PagefileBytes() - oldPf;
+                if (baseline.TryGetValue("hiberfil", out oldHib)) totalDelta += SystemInfo.HiberfilBytes() - oldHib;
+
+                string sign = totalDelta >= 0 ? "+" : "-";
+                string top = topName == null ? "" : " · больше всего: " + topName + " +" + Disk.Fmt(topDelta);
+                return string.Format("За {0} дней ({1}): {2}{3}{4}", days, best.Value.ToString("dd.MM"), sign, Disk.Fmt(Math.Abs(totalDelta)), top);
+            }
+            catch { return "История: ошибка чтения."; }
+        }
+    }
+
+    class LeftItem
+    {
+        public string Path;
+        public long Size;
+        public DateTime Modified;
+    }
+
+    static class Leftovers
+    {
+        public const long MinSize = 100L * 1024 * 1024;
+
+        public static string SnapDir()
+        {
+            string d = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WindowsCleaner", "snapshots");
+            Directory.CreateDirectory(d);
+            return d;
+        }
+
+        public static List<string> Roots()
+        {
+            List<string> r = new List<string>();
+            Add(r, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
+            Add(r, Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86));
+            Add(r, Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData));
+            Add(r, Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+            Add(r, Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+            string docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            if (!string.IsNullOrEmpty(docs)) Add(r, Path.Combine(docs, "My Games"));
+            foreach (string sa in Steam.Libraries()) Add(r, Path.Combine(sa, "common"));
+            return r;
+        }
+
+        static void Add(List<string> list, string p)
+        {
+            if (!string.IsNullOrEmpty(p) && Directory.Exists(p) && !list.Contains(p)) list.Add(p);
+        }
+
+        static bool SkipName(string path)
+        {
+            string n = Path.GetFileName(path);
+            return string.Equals(n, "WindowsApps", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(n, "WindowsCleaner", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(n, "Temp", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(n, "CrashDumps", StringComparison.OrdinalIgnoreCase);
+        }
+
+        static void Walk(string dir, int depth, int maxDepth, List<string> outList, Func<bool> cancelled)
+        {
+            if (depth > maxDepth || cancelled()) return;
+            try
+            {
+                foreach (string d in Directory.EnumerateDirectories(dir))
+                {
+                    if (cancelled()) return;
+                    try
+                    {
+                        if ((File.GetAttributes(d) & FileAttributes.ReparsePoint) != 0) continue;
+                    }
+                    catch { continue; }
+                    if (SkipName(d)) continue;
+                    outList.Add(d);
+                    Walk(d, depth + 1, maxDepth, outList, cancelled);
+                }
+            }
+            catch { }
+        }
+
+        public static List<string> CurrentDirs(Func<bool> cancelled)
+        {
+            List<string> all = new List<string>();
+            foreach (string root in Roots())
+            {
+                if (cancelled()) break;
+                Walk(root, 1, 6, all, cancelled);
+            }
+            return all;
+        }
+
+        public static string SnapFile(DateTime d)
+        {
+            return Path.Combine(SnapDir(), "snap-" + d.ToString("yyyy-MM-dd") + ".txt");
+        }
+
+        public static void TakeSnapshot(Func<bool> cancelled)
+        {
+            string f = SnapFile(DateTime.Now);
+            if (File.Exists(f)) return;
+            List<string> dirs = CurrentDirs(cancelled);
+            StringBuilder sb = new StringBuilder();
+            foreach (string d in dirs)
+            {
+                if (cancelled()) return;
+                sb.AppendLine(d);
+            }
+            File.WriteAllText(f, sb.ToString(), Encoding.UTF8);
+        }
+
+        public static List<DateTime> SnapshotDates()
+        {
+            List<DateTime> res = new List<DateTime>();
+            try
+            {
+                foreach (string f in Directory.GetFiles(SnapDir(), "snap-*.txt"))
+                {
+                    string name = Path.GetFileNameWithoutExtension(f);
+                    DateTime d;
+                    if (name.Length > 5 && DateTime.TryParseExact(name.Substring(5), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out d))
+                        res.Add(d);
+                }
+            }
+            catch { }
+            res.Sort();
+            return res;
+        }
+
+        public static List<LeftItem> NewSince(DateTime date, Func<bool> cancelled)
+        {
+            string f = SnapFile(date);
+            Dictionary<string, bool> old = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            if (File.Exists(f))
+            {
+                foreach (string line in File.ReadAllLines(f))
+                {
+                    if (!string.IsNullOrWhiteSpace(line)) old[line.Trim()] = true;
+                }
+            }
+
+            List<string> current = CurrentDirs(cancelled);
+            List<string> fresh = new List<string>();
+            foreach (string d in current)
+            {
+                if (cancelled()) break;
+                if (!old.ContainsKey(d)) fresh.Add(d);
+            }
+
+            List<string> top = new List<string>();
+            foreach (string d in fresh)
+            {
+                bool nested = false;
+                foreach (string t in top)
+                {
+                    if (d.StartsWith(t + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) { nested = true; break; }
+                }
+                if (!nested) top.Add(d);
+            }
+
+            List<LeftItem> res = new List<LeftItem>();
+            foreach (string d in top)
+            {
+                if (cancelled()) break;
+                long size = Measure(d, 0);
+                if (size < MinSize) continue;
+                LeftItem it = new LeftItem();
+                it.Path = d;
+                it.Size = size;
+                try { it.Modified = Directory.GetLastWriteTime(d); }
+                catch { it.Modified = DateTime.MinValue; }
+                res.Add(it);
+            }
+            res.Sort(delegate(LeftItem a, LeftItem b) { return b.Size.CompareTo(a.Size); });
+            return res;
+        }
+
+        public static List<LeftItem> BigFolders(Func<bool> cancelled)
+        {
+            List<LeftItem> res = new List<LeftItem>();
+            foreach (string root in Roots())
+            {
+                if (cancelled()) break;
+                try
+                {
+                    foreach (string d in Directory.EnumerateDirectories(root))
+                    {
+                        if (cancelled()) break;
+                        try
+                        {
+                            if ((File.GetAttributes(d) & FileAttributes.ReparsePoint) != 0) continue;
+                        }
+                        catch { continue; }
+                        if (SkipName(d)) continue;
+                        long size = Measure(d, 0);
+                        if (size < MinSize) continue;
+                        LeftItem it = new LeftItem();
+                        it.Path = d;
+                        it.Size = size;
+                        try { it.Modified = Directory.GetLastWriteTime(d); }
+                        catch { it.Modified = DateTime.MinValue; }
+                        res.Add(it);
+                    }
+                }
+                catch { }
+            }
+            res.Sort(delegate(LeftItem a, LeftItem b) { return b.Size.CompareTo(a.Size); });
+            if (res.Count > 100) res.RemoveRange(100, res.Count - 100);
+            return res;
+        }
+
+        static long Measure(string dir, int depth)
+        {
+            long total = 0;
+            if (depth > 64) return 0;
+            try
+            {
+                foreach (string f in Directory.EnumerateFiles(dir))
+                {
+                    try { total += new FileInfo(f).Length; }
+                    catch { }
+                }
+                foreach (string d in Directory.EnumerateDirectories(dir))
+                {
+                    try
+                    {
+                        if ((File.GetAttributes(d) & FileAttributes.ReparsePoint) != 0) continue;
+                    }
+                    catch { continue; }
+                    total += Measure(d, depth + 1);
+                }
+            }
+            catch { }
+            return total;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct SHFILEOPSTRUCT
+        {
+            public IntPtr hwnd;
+            public uint wFunc;
+            public string pFrom;
+            public string pTo;
+            public ushort fFlags;
+            public bool fAnyOperationsAborted;
+            public IntPtr hNameMappings;
+            public string lpszProgressTitle;
+        }
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        static extern int SHFileOperation(ref SHFILEOPSTRUCT op);
+
+        public static bool ToRecycleBin(List<string> paths)
+        {
+            if (paths == null || paths.Count == 0) return false;
+            try
+            {
+                SHFILEOPSTRUCT op = new SHFILEOPSTRUCT();
+                op.wFunc = 3;
+                op.pFrom = string.Join("\0", paths.ToArray()) + "\0\0";
+                op.fFlags = 0x40 | 0x10 | 0x400;
+                return SHFileOperation(ref op) == 0;
+            }
+            catch { return false; }
+        }
     }
 
     static class Steam
@@ -411,9 +769,33 @@ namespace WindowsCleaner
             list.Add(Folder("do", "Кэш оптимизации доставки", new string[] { Path.Combine(win, @"ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization\Cache") }, true, null));
             list.Add(Folder("thumbs", "Кэш эскизов проводника", new string[] { Path.Combine(local, @"Microsoft\Windows\Explorer") }, false, IsThumb));
             list.Add(Folder("crash", "Дампы и отчёты о сбоях", new string[] { Path.Combine(local, "CrashDumps"), Path.Combine(local, @"Microsoft\Windows\WER") }, false, null));
-            list.Add(Folder("npm", "Кэш npm", new string[] { Path.Combine(local, "npm-cache") }, false, null));
-            list.Add(Folder("pip", "Кэш pip", new string[] { Path.Combine(local, @"pip\Cache") }, false, null));
+            Target tNpm = Folder("npm", "Кэш npm", new string[] { Path.Combine(local, "npm-cache") }, false, null);
+            tNpm.AutoCheck = false;
+            list.Add(tNpm);
+            Target tPip = Folder("pip", "Кэш pip", new string[] { Path.Combine(local, @"pip\Cache") }, false, null);
+            tPip.AutoCheck = false;
+            list.Add(tPip);
             list.Add(Folder("nvidia", "Установщики NVIDIA", new string[] { Path.Combine(common, @"NVIDIA Corporation\Downloader") }, true, null));
+
+            string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            Target tPnpm = Folder("pnpm", "Кэш pnpm", new string[] { Path.Combine(local, @"pnpm\store") }, false, null);
+            tPnpm.AutoCheck = false;
+            list.Add(tPnpm);
+            Target tYarn = Folder("yarn", "Кэш Yarn", new string[] { Path.Combine(local, @"Yarn\Cache") }, false, null);
+            tYarn.AutoCheck = false;
+            list.Add(tYarn);
+            Target tGradle = Folder("gradle", "Кэш Gradle", new string[] { Path.Combine(userProfile, @".gradle\caches") }, false, null);
+            tGradle.AutoCheck = false;
+            list.Add(tGradle);
+            Target tNuget = Folder("nuget", "Кэш NuGet", new string[] { Path.Combine(userProfile, @".nuget\packages") }, false, null);
+            tNuget.AutoCheck = false;
+            list.Add(tNuget);
+            Target tMaven = Folder("maven", "Кэш Maven", new string[] { Path.Combine(userProfile, @".m2\repository") }, false, null);
+            tMaven.AutoCheck = false;
+            list.Add(tMaven);
+            Target tCargo = Folder("cargo", "Кэш Cargo", new string[] { Path.Combine(userProfile, @".cargo\registry") }, false, null);
+            tCargo.AutoCheck = false;
+            list.Add(tCargo);
 
             List<string> steam = Steam.Libraries();
             for (int i = 0; i < steam.Count; i++)
@@ -421,6 +803,7 @@ namespace WindowsCleaner
                 string sa = steam[i];
                 Target sd = Folder("steamdl" + i, "Steam: незавершённые загрузки", new string[] { Path.Combine(sa, "downloading") }, false, null);
                 sd.MinAgeMinutes = 30;
+                sd.AutoCheck = false;
                 list.Add(sd);
                 list.Add(Folder("steamsc" + i, "Steam: кэш шейдеров", new string[] { Path.Combine(sa, "shadercache") }, false, null));
             }
@@ -616,12 +999,24 @@ namespace WindowsCleaner
         Label lblSysPage;
         Label lblSysHib;
         Label lblSysNote;
+        Label lblSysGrowth;
         Button btnPagefile;
         Button btnHiber;
         Button btnRestore;
         Button btnDism;
         Button btnStorage;
         Button btnCleanmgr;
+
+        ListView leftList;
+        ComboBox leftDates;
+        Button btnSnapshot;
+        Button btnCompare;
+        Button btnBig;
+        Button btnDeleteLeft;
+        Button btnLeftCancel;
+        Label lblLeftStatus;
+        Label lblLeftWarn;
+        volatile bool leftCancel;
 
         public MainForm()
         {
@@ -647,10 +1042,19 @@ namespace WindowsCleaner
             sysPage.UseVisualStyleBackColor = true;
             BuildSys(sysPage);
 
+            TabPage leftPage = new TabPage("Остатки");
+            leftPage.UseVisualStyleBackColor = true;
+            BuildLeft(leftPage);
+
             tabs.TabPages.Add(diskPage);
             tabs.TabPages.Add(ramPage);
             tabs.TabPages.Add(sysPage);
-            tabs.SelectedIndexChanged += delegate { if (tabs.SelectedIndex == 2) UpdateSys(); };
+            tabs.TabPages.Add(leftPage);
+            tabs.SelectedIndexChanged += delegate
+            {
+                if (tabs.SelectedIndex == 2) UpdateSys();
+                if (tabs.SelectedIndex == 3) UpdateLeftDates();
+            };
             Controls.Add(tabs);
 
             Shown += delegate
@@ -837,7 +1241,7 @@ namespace WindowsCleaner
         {
             Panel top = new Panel();
             top.Dock = DockStyle.Top;
-            top.Height = 98;
+            top.Height = 122;
             top.Padding = new Padding(14, 10, 14, 8);
 
             lblSysPage = new Label();
@@ -856,9 +1260,16 @@ namespace WindowsCleaner
             lblSysNote.ForeColor = Color.DimGray;
             lblSysNote.Text = "Резервы Windows. Здесь только просмотр и переход в штатные настройки — без скрытых изменений.";
 
+            lblSysGrowth = new Label();
+            lblSysGrowth.AutoSize = false;
+            lblSysGrowth.Location = new Point(14, 90);
+            lblSysGrowth.Size = new Size(752, 24);
+            lblSysGrowth.ForeColor = Color.DarkSlateGray;
+
             top.Controls.Add(lblSysPage);
             top.Controls.Add(lblSysHib);
             top.Controls.Add(lblSysNote);
+            top.Controls.Add(lblSysGrowth);
 
             Label explain = new Label();
             explain.Dock = DockStyle.Fill;
@@ -939,6 +1350,7 @@ namespace WindowsCleaner
                 ? "Гибернация включена: hiberfil.sys " + Disk.Fmt(hib)
                 : "Гибернация отключена: hiberfil.sys отсутствует";
             btnHiber.Text = hib > 0 ? "Отключить гибернацию" : "Включить гибернацию";
+            lblSysGrowth.Text = History.GrowthText(targets == null ? new List<Target>() : targets, 7);
         }
 
         void ToggleHibernation()
@@ -995,6 +1407,283 @@ namespace WindowsCleaner
             catch { }
         }
 
+        void BuildLeft(TabPage page)
+        {
+            Panel top = new Panel();
+            top.Dock = DockStyle.Top;
+            top.Height = 74;
+            top.Padding = new Padding(14, 8, 14, 6);
+
+            lblLeftWarn = new Label();
+            lblLeftWarn.AutoSize = true;
+            lblLeftWarn.ForeColor = Color.DarkOrange;
+            lblLeftWarn.Location = new Point(14, 8);
+
+            lblLeftStatus = new Label();
+            lblLeftStatus.AutoSize = true;
+            lblLeftStatus.Location = new Point(14, 38);
+            lblLeftStatus.ForeColor = Color.DimGray;
+
+            top.Controls.Add(lblLeftWarn);
+            top.Controls.Add(lblLeftStatus);
+
+            Panel host = new Panel();
+            host.Dock = DockStyle.Fill;
+            host.Padding = new Padding(14, 4, 14, 4);
+
+            leftList = new ListView();
+            leftList.Dock = DockStyle.Fill;
+            leftList.View = View.Details;
+            leftList.FullRowSelect = true;
+            leftList.HideSelection = false;
+            leftList.MultiSelect = true;
+            leftList.Columns.Add("Папка", 500);
+            leftList.Columns.Add("Размер", 100, HorizontalAlignment.Right);
+            leftList.Columns.Add("Изменена", 110);
+            leftList.DoubleClick += delegate { OpenLeftSelected(); };
+            host.Controls.Add(leftList);
+
+            Panel bottom = new Panel();
+            bottom.Dock = DockStyle.Bottom;
+            bottom.Height = 100;
+            bottom.Padding = new Padding(14, 10, 14, 10);
+
+            leftDates = new ComboBox();
+            leftDates.DropDownStyle = ComboBoxStyle.DropDownList;
+            leftDates.Location = new Point(14, 10);
+            leftDates.Size = new Size(150, 26);
+
+            btnSnapshot = new Button();
+            btnSnapshot.Text = "Снимок";
+            btnSnapshot.Location = new Point(174, 10);
+            btnSnapshot.Size = new Size(110, 34);
+            btnSnapshot.Click += delegate { TakeSnapshot(); };
+
+            btnCompare = new Button();
+            btnCompare.Text = "Сравнить";
+            btnCompare.Location = new Point(294, 10);
+            btnCompare.Size = new Size(120, 34);
+            btnCompare.Click += delegate { CompareSnapshot(); };
+
+            btnBig = new Button();
+            btnBig.Text = "Крупные папки";
+            btnBig.Location = new Point(424, 10);
+            btnBig.Size = new Size(150, 34);
+            btnBig.Click += delegate { ShowBigFolders(); };
+
+            btnLeftCancel = new Button();
+            btnLeftCancel.Text = "Отмена";
+            btnLeftCancel.Location = new Point(584, 10);
+            btnLeftCancel.Size = new Size(100, 34);
+            btnLeftCancel.Enabled = false;
+            btnLeftCancel.Click += delegate { leftCancel = true; };
+
+            btnDeleteLeft = new Button();
+            btnDeleteLeft.Text = "Удалить в корзину";
+            btnDeleteLeft.Location = new Point(14, 52);
+            btnDeleteLeft.Size = new Size(200, 34);
+            btnDeleteLeft.Click += delegate { DeleteLeftSelected(); };
+
+            Label note = new Label();
+            note.AutoSize = false;
+            note.Location = new Point(226, 58);
+            note.Size = new Size(540, 24);
+            note.ForeColor = Color.DimGray;
+            note.Text = "Удаление идёт в корзину — можно восстановить. Сохранения проверяйте глазами.";
+
+            bottom.Controls.Add(leftDates);
+            bottom.Controls.Add(btnSnapshot);
+            bottom.Controls.Add(btnCompare);
+            bottom.Controls.Add(btnBig);
+            bottom.Controls.Add(btnLeftCancel);
+            bottom.Controls.Add(btnDeleteLeft);
+            bottom.Controls.Add(note);
+
+            page.Controls.Add(host);
+            page.Controls.Add(top);
+            page.Controls.Add(bottom);
+        }
+
+        void SetLeftBusy(bool busy)
+        {
+            btnSnapshot.Enabled = !busy;
+            btnCompare.Enabled = !busy;
+            btnBig.Enabled = !busy;
+            btnDeleteLeft.Enabled = !busy;
+            btnLeftCancel.Enabled = busy;
+        }
+
+        void UpdateLeftDates()
+        {
+            leftDates.Items.Clear();
+            List<DateTime> dates = Leftovers.SnapshotDates();
+            foreach (DateTime d in dates) leftDates.Items.Add(d.ToString("yyyy-MM-dd"));
+            if (leftDates.Items.Count > 0) leftDates.SelectedIndex = leftDates.Items.Count - 1;
+
+            string[] names = new string[] { "qbittorrent", "utorrent", "transmission", "deluge" };
+            lblLeftWarn.Text = "";
+            foreach (string n in names)
+            {
+                if (Process.GetProcessesByName(n).Length > 0)
+                {
+                    lblLeftWarn.Text = "Торрент-клиент запущен: сначала уберите раздачу, иначе папка вернётся.";
+                    break;
+                }
+            }
+        }
+
+        void TakeSnapshot()
+        {
+            leftCancel = false;
+            SetLeftBusy(true);
+            lblLeftStatus.Text = "Делаю снимок папок…";
+
+            Thread th = new Thread(delegate()
+            {
+                try { Leftovers.TakeSnapshot(delegate { return leftCancel; }); }
+                catch { }
+                try
+                {
+                    BeginInvoke(new MethodInvoker(delegate
+                    {
+                        bool cancelled = leftCancel;
+                        leftCancel = false;
+                        SetLeftBusy(false);
+                        UpdateLeftDates();
+                        lblLeftStatus.Text = cancelled ? "Снимок отменён." : "Снимок сохранён.";
+                    }));
+                }
+                catch { }
+            });
+            th.IsBackground = true;
+            th.Start();
+        }
+
+        void CompareSnapshot()
+        {
+            if (leftDates.SelectedItem == null)
+            {
+                lblLeftStatus.Text = "Сначала сделайте снимок.";
+                return;
+            }
+            DateTime date;
+            if (!DateTime.TryParseExact(leftDates.SelectedItem.ToString(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out date)) return;
+
+            leftCancel = false;
+            SetLeftBusy(true);
+            lblLeftStatus.Text = "Сравниваю с " + leftDates.SelectedItem + "…";
+
+            Thread th = new Thread(delegate()
+            {
+                List<LeftItem> res = null;
+                try { res = Leftovers.NewSince(date, delegate { return leftCancel; }); }
+                catch { }
+                try
+                {
+                    BeginInvoke(new MethodInvoker(delegate
+                    {
+                        bool cancelled = leftCancel;
+                        leftCancel = false;
+                        SetLeftBusy(false);
+                        if (res != null) FillLeft(res);
+                        if (cancelled) lblLeftStatus.Text = "Сравнение отменено.";
+                        else if (res == null) lblLeftStatus.Text = "Ошибка сканирования.";
+                        else lblLeftStatus.Text = "Новых папок крупнее 100 МБ: " + res.Count + ".";
+                    }));
+                }
+                catch { }
+            });
+            th.IsBackground = true;
+            th.Start();
+        }
+
+        void ShowBigFolders()
+        {
+            leftCancel = false;
+            SetLeftBusy(true);
+            lblLeftStatus.Text = "Считаю крупные папки…";
+
+            Thread th = new Thread(delegate()
+            {
+                List<LeftItem> res = null;
+                try { res = Leftovers.BigFolders(delegate { return leftCancel; }); }
+                catch { }
+                try
+                {
+                    BeginInvoke(new MethodInvoker(delegate
+                    {
+                        bool cancelled = leftCancel;
+                        leftCancel = false;
+                        SetLeftBusy(false);
+                        if (res != null) FillLeft(res);
+                        if (cancelled) lblLeftStatus.Text = "Отменено.";
+                        else if (res == null) lblLeftStatus.Text = "Ошибка сканирования.";
+                        else lblLeftStatus.Text = "Крупных папок: " + res.Count + ".";
+                    }));
+                }
+                catch { }
+            });
+            th.IsBackground = true;
+            th.Start();
+        }
+
+        void FillLeft(List<LeftItem> items)
+        {
+            leftList.BeginUpdate();
+            leftList.Items.Clear();
+            foreach (LeftItem it in items)
+            {
+                ListViewItem li = new ListViewItem(it.Path);
+                li.SubItems.Add(Disk.Fmt(it.Size));
+                li.SubItems.Add(it.Modified == DateTime.MinValue ? "" : it.Modified.ToString("dd.MM.yyyy"));
+                li.Tag = it;
+                leftList.Items.Add(li);
+            }
+            leftList.EndUpdate();
+        }
+
+        void OpenLeftSelected()
+        {
+            if (leftList.SelectedItems.Count == 0) return;
+            LeftItem it = (LeftItem)leftList.SelectedItems[0].Tag;
+            try { Process.Start("explorer.exe", "\"" + it.Path + "\""); }
+            catch { }
+        }
+
+        void DeleteLeftSelected()
+        {
+            if (leftList.SelectedItems.Count == 0)
+            {
+                lblLeftStatus.Text = "Выберите папки в списке.";
+                return;
+            }
+
+            List<string> paths = new List<string>();
+            long total = 0;
+            foreach (ListViewItem li in leftList.SelectedItems)
+            {
+                LeftItem it = (LeftItem)li.Tag;
+                paths.Add(it.Path);
+                total += it.Size;
+            }
+
+            string msg = "Переместить в корзину " + paths.Count + " папок на " + Disk.Fmt(total) + "?\r\n\r\n" +
+                         "Папки с сохранениями лучше не удалять. Восстановить можно из корзины.";
+            if (MessageBox.Show(this, msg, "Остатки", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+
+            bool ok = Leftovers.ToRecycleBin(paths);
+            if (!ok)
+            {
+                lblLeftStatus.Text = "Не удалось переместить (занято или нет прав).";
+                return;
+            }
+
+            List<ListViewItem> remove = new List<ListViewItem>();
+            foreach (ListViewItem li in leftList.SelectedItems) remove.Add(li);
+            foreach (ListViewItem li in remove) li.Remove();
+            lblLeftStatus.Text = "Перемещено в корзину: " + remove.Count + ".";
+        }
+
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             scanning = false;
@@ -1040,7 +1729,7 @@ namespace WindowsCleaner
                 it.SubItems.Add(Disk.Fmt(t.Size));
                 it.SubItems.Add(t.NeedsAdmin ? "нужен админ" : "");
                 it.Tag = t;
-                it.Checked = t.Size >= 50L * 1024 * 1024;
+                it.Checked = t.AutoCheck && t.Size >= 50L * 1024 * 1024;
                 if (it.Checked) { marked++; markedBytes += t.Size; }
                 list.Items.Add(it);
             }
@@ -1053,6 +1742,8 @@ namespace WindowsCleaner
             btnClean.Enabled = true;
             btnCancel.Enabled = false;
             UpdateDisk();
+            History.Save(targets, SystemInfo.PagefileBytes(), SystemInfo.HiberfilBytes());
+            if (lblSysGrowth != null) lblSysGrowth.Text = History.GrowthText(targets, 7);
             if (cancelled) lblStatus.Text = "Сканирование отменено. Отмечено " + marked + " мест.";
             else lblStatus.Text = string.Format("Готово. Отмечено {0} мест на {1}.", marked, Disk.Fmt(markedBytes));
         }
