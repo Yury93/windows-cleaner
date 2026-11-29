@@ -35,12 +35,22 @@ namespace WindowsCleaner
 
         public static void Get(out long free, out long total)
         {
+            string root = Path.GetPathRoot(Environment.SystemDirectory);
+            if (string.IsNullOrEmpty(root)) root = "C:\\";
+            Get(root, out free, out total);
+        }
+
+        public static void Get(string root, out long free, out long total)
+        {
             free = 0;
             total = 0;
             try
             {
-                string root = Path.GetPathRoot(Environment.SystemDirectory);
-                if (string.IsNullOrEmpty(root)) root = "C:\\";
+                if (string.IsNullOrEmpty(root))
+                {
+                    root = Path.GetPathRoot(Environment.SystemDirectory);
+                    if (string.IsNullOrEmpty(root)) root = "C:\\";
+                }
                 DriveInfo d = new DriveInfo(root);
                 free = d.AvailableFreeSpace;
                 total = d.TotalSize;
@@ -980,6 +990,7 @@ namespace WindowsCleaner
         ProgressBar bar;
         Button btnScan;
         Button btnClean;
+        ComboBox driveBox;
 
         Label lblRam;
         Label lblRamInfo;
@@ -1006,6 +1017,7 @@ namespace WindowsCleaner
         Button btnDism;
         Button btnStorage;
         Button btnCleanmgr;
+        Button btnReport;
 
         ListView leftList;
         ComboBox leftDates;
@@ -1022,10 +1034,9 @@ namespace WindowsCleaner
         {
             Text = Program.WindowTitle;
             ClientSize = new Size(780, 560);
-            MinimumSize = new Size(640, 460);
+            MinimumSize = new Size(740, 480);
             StartPosition = FormStartPosition.CenterScreen;
             Font = new Font("Segoe UI", 9f);
-            Icon = SystemIcons.Application;
 
             tabs = new TabControl();
             tabs.Dock = DockStyle.Fill;
@@ -1090,9 +1101,34 @@ namespace WindowsCleaner
             bar.Width = 752;
             bar.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
 
+            driveBox = new ComboBox();
+            driveBox.DropDownStyle = ComboBoxStyle.DropDownList;
+            driveBox.Location = new Point(646, 8);
+            driveBox.Size = new Size(110, 26);
+            driveBox.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            try
+            {
+                string sysRoot = Path.GetPathRoot(Environment.SystemDirectory);
+                foreach (DriveInfo d in DriveInfo.GetDrives())
+                {
+                    try
+                    {
+                        if (!d.IsReady) continue;
+                        if (d.DriveType != DriveType.Fixed && d.DriveType != DriveType.Removable) continue;
+                        driveBox.Items.Add(d.RootDirectory.FullName);
+                    }
+                    catch { }
+                }
+                if (!string.IsNullOrEmpty(sysRoot)) driveBox.SelectedItem = sysRoot;
+            }
+            catch { }
+            if (driveBox.SelectedIndex < 0 && driveBox.Items.Count > 0) driveBox.SelectedIndex = 0;
+            driveBox.SelectedIndexChanged += delegate { UpdateDisk(); };
+
             top.Controls.Add(lblDisk);
             top.Controls.Add(lblFree);
             top.Controls.Add(bar);
+            top.Controls.Add(driveBox);
 
             Panel host = new Panel();
             host.Dock = DockStyle.Fill;
@@ -1317,6 +1353,12 @@ namespace WindowsCleaner
             btnCleanmgr.Location = new Point(430, 52);
             btnCleanmgr.Size = new Size(150, 34);
 
+            btnReport = new Button();
+            btnReport.Text = "Отчёт";
+            btnReport.Location = new Point(590, 52);
+            btnReport.Size = new Size(100, 34);
+            btnReport.Click += delegate { ExportReport(); };
+
             btnPagefile.Click += delegate { StartElevated("SystemPropertiesPerformance.exe", ""); };
             btnHiber.Click += delegate { ToggleHibernation(); };
             btnRestore.Click += delegate { StartElevated("SystemPropertiesProtection.exe", ""); };
@@ -1330,6 +1372,7 @@ namespace WindowsCleaner
             bottom.Controls.Add(btnDism);
             bottom.Controls.Add(btnStorage);
             bottom.Controls.Add(btnCleanmgr);
+            bottom.Controls.Add(btnReport);
 
             page.Controls.Add(explain);
             page.Controls.Add(top);
@@ -1405,6 +1448,51 @@ namespace WindowsCleaner
         {
             try { Process.Start(target); }
             catch { }
+        }
+
+        void ExportReport()
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("Windows Cleaner report");
+            sb.AppendLine("Generated\t" + DateTime.Now.ToString("s"));
+
+            long free, total;
+            Disk.Get(out free, out total);
+            sb.AppendLine("Free bytes\t" + free);
+            sb.AppendLine("Total bytes\t" + total);
+            sb.AppendLine("Id\tName\tSize\tNeedsAdmin");
+            if (targets != null)
+            {
+                foreach (Target t in targets)
+                    sb.AppendLine(string.Format("{0}\t{1}\t{2}\t{3}", t.Id, t.Name, t.Size, t.NeedsAdmin));
+            }
+
+            double fileGB, allocGB, curGB, peakGB;
+            bool auto;
+            SystemInfo.Pagefile(out fileGB, out allocGB, out curGB, out peakGB, out auto);
+            sb.AppendLine(string.Format("PagefileFileGB\t{0:0.0}", fileGB));
+            sb.AppendLine(string.Format("PagefileAllocGB\t{0:0.0}", allocGB));
+            sb.AppendLine(string.Format("PagefileCurrentGB\t{0:0.0}", curGB));
+            sb.AppendLine(string.Format("PagefilePeakGB\t{0:0.0}", peakGB));
+            sb.AppendLine("PagefileAuto\t" + auto);
+            sb.AppendLine("HiberfilBytes\t" + SystemInfo.HiberfilBytes());
+            sb.AppendLine(History.GrowthText(targets == null ? new List<Target>() : targets, 7));
+
+            using (SaveFileDialog dlg = new SaveFileDialog())
+            {
+                dlg.Filter = "TSV (*.tsv)|*.tsv|All files (*.*)|*.*";
+                dlg.FileName = "WindowsCleaner-report-" + DateTime.Now.ToString("yyyyMMdd-HHmm") + ".tsv";
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                try
+                {
+                    File.WriteAllText(dlg.FileName, sb.ToString(), Encoding.UTF8);
+                    lblSysNote.Text = "Отчёт сохранён: " + dlg.FileName;
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, ex.Message, "Отчёт", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            }
         }
 
         void BuildLeft(TabPage page)
@@ -1868,7 +1956,9 @@ namespace WindowsCleaner
         void UpdateDisk()
         {
             long free, total;
-            Disk.Get(out free, out total);
+            string root = driveBox != null && driveBox.SelectedItem != null ? driveBox.SelectedItem.ToString() : null;
+            if (string.IsNullOrEmpty(root)) Disk.Get(out free, out total);
+            else Disk.Get(root, out free, out total);
             int freePct = total > 0 ? (int)(free * 100L / total) : 0;
             int usedPct = 100 - freePct;
 

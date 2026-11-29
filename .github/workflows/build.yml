@@ -18,6 +18,8 @@ jobs:
             /reference:System.Windows.Forms.dll `
             /reference:System.Drawing.dll `
             /reference:System.Management.dll `
+            /win32manifest:src\app.manifest `
+            /win32icon:src\WindowsCleaner.ico `
             /out:WindowsCleaner.exe src\WindowsCleaner.cs
           if ($LASTEXITCODE -ne 0) { throw "compile failed" }
 

@@ -6,7 +6,8 @@ $ErrorActionPreference = 'Stop'
 $AppName = 'WindowsCleaner'
 $Dest    = Join-Path $env:LOCALAPPDATA $AppName
 $Exe     = Join-Path $Dest "$AppName.exe"
-$RawUrl  = 'https://raw.githubusercontent.com/Yury93/windows-cleaner/main/src/WindowsCleaner.cs'
+$RawBase = 'https://raw.githubusercontent.com/Yury93/windows-cleaner/main'
+$RawUrl  = "$RawBase/src/WindowsCleaner.cs"
 
 # 1. Source file: next to this script, or download from GitHub.
 $src = $null
@@ -19,6 +20,27 @@ if (-not $src) {
     $src = Join-Path $env:TEMP 'WindowsCleaner.cs'
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     Invoke-WebRequest -UseBasicParsing -Uri $RawUrl -OutFile $src
+}
+
+# 1b. Manifest and icon: next to this script, or download from GitHub.
+$Manifest = $null
+$IconFile = $null
+if ($PSScriptRoot) {
+    $m = Join-Path $PSScriptRoot 'src\app.manifest'
+    if (Test-Path $m) { $Manifest = $m }
+    $i = Join-Path $PSScriptRoot 'src\WindowsCleaner.ico'
+    if (Test-Path $i) { $IconFile = $i }
+}
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+if (-not $Manifest) {
+    Write-Host 'Downloading manifest from GitHub...'
+    $Manifest = Join-Path $env:TEMP 'WindowsCleaner.manifest'
+    Invoke-WebRequest -UseBasicParsing -Uri "$RawBase/src/app.manifest" -OutFile $Manifest
+}
+if (-not $IconFile) {
+    Write-Host 'Downloading icon from GitHub...'
+    $IconFile = Join-Path $env:TEMP 'WindowsCleaner.ico'
+    Invoke-WebRequest -UseBasicParsing -Uri "$RawBase/src/WindowsCleaner.ico" -OutFile $IconFile
 }
 
 # 2. Built-in C# compiler from .NET Framework 4.x (ships with Windows 10/11).
@@ -36,8 +58,20 @@ Write-Host 'Building...'
 & $csc /nologo /target:winexe /optimize+ /codepage:65001 `
     /reference:System.Windows.Forms.dll /reference:System.Drawing.dll `
     /reference:System.Management.dll `
+    "/win32manifest:$Manifest" "/win32icon:$IconFile" `
     "/out:$Exe" $src
 if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
+
+# Long path support for .NET Framework.
+$config = @'
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <runtime>
+    <AppContextSwitchOverrides value="Switch.System.IO.UseLegacyPathHandling=false;Switch.System.IO.BlockLongPaths=false" />
+  </runtime>
+</configuration>
+'@
+Set-Content -Path "$Exe.config" -Value $config -Encoding UTF8
 
 # 4. Desktop shortcut (the app does not run in the background).
 $desktop = [Environment]::GetFolderPath('Desktop')

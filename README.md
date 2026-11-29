@@ -34,6 +34,7 @@
 | Установщики NVIDIA | да |
 | Steam: незавершённые загрузки и кэш шейдеров | нет |
 
+- В шапке можно выбрать диск для отображения свободного места.
 - Двойной клик по строке — открыть папку в проводнике.
 - Файлы, занятые программами, не удаляются — программа сообщает, сколько пропущено, и пишет подробности в `log.txt`.
 - Свежие файлы (моложе 30 минут) не трогаются, чтобы не сломать идущий установщик.
@@ -59,7 +60,8 @@
 - гибернация и размер `hiberfil.sys`;
 - кнопки перехода в штатные настройки: подкачка, точки восстановления, Storage Sense,
   «Очистка диска»;
-- запуск `Dism /Online /Cleanup-Image /StartComponentCleanup` в отдельном окне с прогрессом.
+- запуск `Dism /Online /Cleanup-Image /StartComponentCleanup` в отдельном окне с прогрессом;
+- кнопка «Отчёт» сохраняет TSV с размерами целей, pagefile, hiberfil и историей роста.
 
 Важно: программа **не меняет** размер pagefile и не удаляет точки восстановления сама.
 Pagefile — это резерв, а не утечка: урезание без анализа пика может вызвать ошибки памяти.
@@ -140,8 +142,11 @@ install.ps1             — сборка встроенным csc.exe и авт�
   /nologo /target:winexe /optimize+ /codepage:65001 `
   /reference:System.Windows.Forms.dll /reference:System.Drawing.dll `
   /reference:System.Management.dll `
+  /win32manifest:src\app.manifest /win32icon:src\WindowsCleaner.ico `
   /out:WindowsCleaner.exe src\WindowsCleaner.cs
 ```
+
+Иконка генерируется скриптом `tools\make-icon.ps1`.
 
 Проверить удаление в песочнице:
 
