@@ -33,5 +33,7 @@ jobs:
       - name: Selftest
         shell: pwsh
         run: |
-          .\WindowsCleaner.exe --selftest
-          if ($LASTEXITCODE -ne 0) { throw "selftest failed" }
+          # WindowsCleaner.exe is a GUI app: PowerShell does not wait for it,
+          # so $LASTEXITCODE stays empty. Start-Process -Wait gives the real exit code.
+          $p = Start-Process -FilePath .\WindowsCleaner.exe -ArgumentList '--selftest' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "selftest failed with exit code $($p.ExitCode)" }
