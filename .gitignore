@@ -1,0 +1,9 @@
+*.exe
+*.pdb
+*.obj
+bin/
+obj/
+admin-result.txt
+admin-ram.txt
+log.txt
+history.csv

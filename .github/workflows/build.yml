@@ -1,0 +1,28 @@
+name: build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile
+        shell: pwsh
+        run: |
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" `
+            /nologo /target:winexe /optimize+ /codepage:65001 `
+            /reference:System.Windows.Forms.dll `
+            /reference:System.Drawing.dll `
+            /reference:System.Management.dll `
+            /out:WindowsCleaner.exe src\WindowsCleaner.cs
+          if ($LASTEXITCODE -ne 0) { throw "compile failed" }
+
+      - name: Selftest
+        shell: pwsh
+        run: |
+          .\WindowsCleaner.exe --selftest
+          if ($LASTEXITCODE -ne 0) { throw "selftest failed" }

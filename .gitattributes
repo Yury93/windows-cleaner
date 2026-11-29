@@ -1,0 +1,5 @@
+* text=auto
+*.cs text working-tree-encoding=UTF-8
+*.ps1 text working-tree-encoding=UTF-8
+*.md text working-tree-encoding=UTF-8
+*.cmd text eol=crlf
