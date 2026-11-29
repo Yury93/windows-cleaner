@@ -128,25 +128,38 @@ irm https://raw.githubusercontent.com/Yury93/windows-cleaner/main/uninstall.ps1 
 
 ## Разработка
 
-Один файл C#, без зависимостей:
+C# без зависимостей, WinForms на встроенном .NET Framework 4.x. Код разделён по ответственности:
 
 ```
-src/WindowsCleaner.cs   — вся программа (WinForms, .NET Framework 4.x)
-install.ps1             — сборка встроенным csc.exe и автозапуск
+src/WindowsCleaner.cs        — точка входа и режимы командной строки
+src/Core/                    — цели очистки, сканирование, история, остатки (без UI)
+src/Interop/                 — объявления Win32 (shell32, kernel32, user32)
+src/Infrastructure/          — пути, лог, запуск с правами администратора
+src/UI/                      — главное окно и по вкладке на файл
+tests/                       — тесты и их запуск
+install.ps1                  — сборка встроенным csc.exe и автозапуск
 ```
 
-Собрать вручную:
+Ядро не зависит от окон и не трогает реальные данные в тестах: папка истории, корни
+снимков и работа с корзиной передаются снаружи. Собрать вручную:
 
 ```powershell
+$src = Get-ChildItem src -Recurse -Filter *.cs | ForEach-Object { $_.FullName }
 & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" `
   /nologo /target:winexe /optimize+ /codepage:65001 `
   /reference:System.Windows.Forms.dll /reference:System.Drawing.dll `
   /reference:System.Management.dll `
   /win32manifest:src\app.manifest /win32icon:src\WindowsCleaner.ico `
-  /out:WindowsCleaner.exe src\WindowsCleaner.cs
+  /out:WindowsCleaner.exe $src
 ```
 
 Иконка генерируется скриптом `tools\make-icon.ps1`.
+
+Прогнать тесты (работают только во временных папках):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-tests.ps1
+```
 
 Проверить удаление в песочнице:
 

@@ -3,45 +3,38 @@
 # Remote: irm https://raw.githubusercontent.com/Yury93/windows-cleaner/main/install.ps1 | iex
 
 $ErrorActionPreference = 'Stop'
-$AppName = 'WindowsCleaner'
-$Dest    = Join-Path $env:LOCALAPPDATA $AppName
-$Exe     = Join-Path $Dest "$AppName.exe"
-$RawBase = 'https://raw.githubusercontent.com/Yury93/windows-cleaner/main'
-$RawUrl  = "$RawBase/src/WindowsCleaner.cs"
+$AppName  = 'WindowsCleaner'
+$Dest     = Join-Path $env:LOCALAPPDATA $AppName
+$Exe      = Join-Path $Dest "$AppName.exe"
+$RepoZip  = 'https://github.com/Yury93/windows-cleaner/archive/refs/heads/main.zip'
+$WorkRoot = $null
 
-# 1. Source file: next to this script, or download from GitHub.
-$src = $null
+# 1. Locate sources: next to this script (local run) or in the GitHub repo archive (remote run).
+$RepoRoot = $null
 if ($PSScriptRoot) {
-    $candidate = Join-Path $PSScriptRoot 'src\WindowsCleaner.cs'
-    if (Test-Path $candidate) { $src = $candidate }
+    $localCandidate = Join-Path $PSScriptRoot 'src'
+    if (Test-Path (Join-Path $localCandidate 'WindowsCleaner.cs')) { $RepoRoot = $PSScriptRoot }
 }
-if (-not $src) {
+if (-not $RepoRoot) {
     Write-Host 'Downloading source from GitHub...'
-    $src = Join-Path $env:TEMP 'WindowsCleaner.cs'
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    Invoke-WebRequest -UseBasicParsing -Uri $RawUrl -OutFile $src
+    $WorkRoot = Join-Path $env:TEMP ("windows-cleaner-" + [Guid]::NewGuid().ToString('N'))
+    $zip = Join-Path $WorkRoot 'source.zip'
+    New-Item -ItemType Directory -Force -Path $WorkRoot | Out-Null
+    Invoke-WebRequest -UseBasicParsing -Uri $RepoZip -OutFile $zip
+    Expand-Archive -Path $zip -DestinationPath $WorkRoot -Force
+    $extracted = @(Get-ChildItem -Path $WorkRoot -Directory | Where-Object { $_.Name -like 'windows-cleaner-*' })
+    if ($extracted.Count -eq 0) { throw 'Downloaded archive has an unexpected structure.' }
+    $RepoRoot = $extracted[0].FullName
 }
 
-# 1b. Manifest and icon: next to this script, or download from GitHub.
-$Manifest = $null
-$IconFile = $null
-if ($PSScriptRoot) {
-    $m = Join-Path $PSScriptRoot 'src\app.manifest'
-    if (Test-Path $m) { $Manifest = $m }
-    $i = Join-Path $PSScriptRoot 'src\WindowsCleaner.ico'
-    if (Test-Path $i) { $IconFile = $i }
-}
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-if (-not $Manifest) {
-    Write-Host 'Downloading manifest from GitHub...'
-    $Manifest = Join-Path $env:TEMP 'WindowsCleaner.manifest'
-    Invoke-WebRequest -UseBasicParsing -Uri "$RawBase/src/app.manifest" -OutFile $Manifest
-}
-if (-not $IconFile) {
-    Write-Host 'Downloading icon from GitHub...'
-    $IconFile = Join-Path $env:TEMP 'WindowsCleaner.ico'
-    Invoke-WebRequest -UseBasicParsing -Uri "$RawBase/src/WindowsCleaner.ico" -OutFile $IconFile
-}
+$SrcDir   = Join-Path $RepoRoot 'src'
+$Manifest = Join-Path $SrcDir 'app.manifest'
+$IconFile = Join-Path $SrcDir 'WindowsCleaner.ico'
+$SrcFiles = @(Get-ChildItem -Path $SrcDir -Recurse -Filter *.cs | ForEach-Object { $_.FullName })
+if ($SrcFiles.Count -eq 0) { throw "No C# sources found in $SrcDir." }
+if (-not (Test-Path $Manifest)) { throw "Manifest not found: $Manifest" }
+if (-not (Test-Path $IconFile)) { throw "Icon not found: $IconFile" }
 
 # 2. Built-in C# compiler from .NET Framework 4.x (ships with Windows 10/11).
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
@@ -59,8 +52,10 @@ Write-Host 'Building...'
     /reference:System.Windows.Forms.dll /reference:System.Drawing.dll `
     /reference:System.Management.dll `
     "/win32manifest:$Manifest" "/win32icon:$IconFile" `
-    "/out:$Exe" $src
+    "/out:$Exe" $SrcFiles
 if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
+
+if ($WorkRoot) { Remove-Item -Recurse -Force $WorkRoot -ErrorAction SilentlyContinue }
 
 # Long path support for .NET Framework.
 $config = @'
